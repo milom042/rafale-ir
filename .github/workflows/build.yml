@@ -4,7 +4,13 @@ on:
   workflow_dispatch:
 jobs:
   build:
-    runs-on: macos-15
+    # Two kinds of Mac servers: when one pool is saturated, the other one still builds.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Générer le projet Xcode
@@ -21,5 +27,5 @@ jobs:
           zip -qry Rafale.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: Rafale-ipa
+          name: Rafale-ipa-${{ matrix.runner }}
           path: Rafale.ipa
