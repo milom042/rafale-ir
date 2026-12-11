@@ -23,7 +23,16 @@ enum IRCodec {
 
     /// Complete transmit frame for one NEC code.
     static func necFrame(device: Int, subdevice: Int, function: Int) -> [UInt8] {
-        frame(payload: wavzip(necTimings(device: device, subdevice: subdevice, function: function)))
+        necHeld(device: device, subdevice: subdevice, function: function, repeats: 1)
+    }
+
+    /// One message holding the code `repeats` times, 40 ms apart: this is exactly what a
+    /// real Epson remote emits while the button is held down, so the projector sees
+    /// ONE long press (it never reads it as "power on" then "power off").
+    static func necHeld(device: Int, subdevice: Int, function: Int, repeats: Int) -> [UInt8] {
+        let one = necTimings(device: device, subdevice: subdevice, function: function)
+        let all = Array([[Int]](repeating: one, count: max(1, repeats)).joined())
+        return frame(payload: wavzip(all))
     }
 
     // MARK: - pieces

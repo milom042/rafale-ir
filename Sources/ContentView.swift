@@ -4,19 +4,22 @@ struct ContentView: View {
     @EnvironmentObject private var dongle: Dongle
     @Environment(\.scenePhase) private var phase
 
-    @AppStorage("reps") private var reps = 15
+    @AppStorage("frames") private var frames = 10
+    @AppStorage("splitMode") private var splitMode = false
     @AppStorage("autoFire") private var autoFire = true
     @AppStorage("flipped") private var flipped = true
     @AppStorage("device") private var device = 131
     @AppStorage("subdevice") private var subdevice = 85
     @AppStorage("function") private var function = 144
     @State private var showSettings = false
+    @State private var codecOK = IRCodec.selfTestPassed
 
     private let red = Color(red: 0.88, green: 0.2, blue: 0.16)
-    private let intervalMs = 150
+    /// One NEC frame plus its gap lasts about 108 ms.
+    private let frameMs = 108
 
-    private var code: [UInt8] {
-        IRCodec.necFrame(device: device, subdevice: subdevice, function: function)
+    private func held(_ repeats: Int) -> [UInt8] {
+        IRCodec.necHeld(device: device, subdevice: subdevice, function: function, repeats: repeats)
     }
 
     var body: some View {
@@ -28,7 +31,13 @@ struct ContentView: View {
                 powerButton
                 HStack(spacing: 14) {
                     smallButton("Éteindre") { powerOff() }
-                    smallButton("1 appui") { dongle.play([(code, 300)], label: "Envoi") }
+                    smallButton("1 appui") { dongle.play([(held(2), 2 * frameMs + 300)], label: "Envoi") }
+                }
+                if !codecOK {
+                    Text("Erreur interne d'encodage : ne pas utiliser cette version.")
+                        .font(.callout.bold())
+                        .foregroundStyle(Color.red)
+                        .multilineTextAlignment(.center)
                 }
                 Text(dongle.status)
                     .font(.callout)
@@ -47,12 +56,11 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showSettings) { settings }
         .onAppear {
-            dongle.onConnect = { if autoFire { powerOn() } }
-            dongle.open()
-            if !IRCodec.selfTestPassed { dongle.status = "Erreur interne d'encodage" }
+            dongle.onConnect = { if autoFire && codecOK { powerOn() } }
+            dongle.open(autoFire: true)
         }
         .onChange(of: phase) { newPhase in
-            if newPhase == .active { dongle.open() }
+            if newPhase == .active { dongle.open(autoFire: true) }
         }
     }
 
@@ -102,9 +110,14 @@ struct ContentView: View {
         NavigationStack {
             Form {
                 Section("Rafale") {
-                    Stepper("Allumer : \(reps) envois", value: $reps, in: 1...60)
+                    Stepper("Appui « Allumer » : \(frames) envois (\(String(format: "%.1f", Double(frames * frameMs) / 1000)) s)", value: $frames, in: 1...20)
                     Toggle("Allumer dès que le dongle est branché", isOn: $autoFire)
                     Toggle("Écran retourné (viser avec le bas du téléphone)", isOn: $flipped)
+                }
+                Section {
+                    Toggle("Mode secours : envois séparés", isOn: $splitMode)
+                } footer: {
+                    Text("Par défaut, la rafale part comme un seul long appui, comme quand on garde le doigt sur la télécommande : le projecteur ne peut pas la prendre pour « allumer puis éteindre ». N'active le mode secours que si « Allumer » ne fait rien alors que « 1 appui » marche.")
                 }
                 Section {
                     Stepper("Device : \(device)", value: $device, in: 0...255)
@@ -125,12 +138,17 @@ struct ContentView: View {
     }
 
     private func powerOn() {
-        let steps = Array(repeating: (frame: code, waitMs: intervalMs), count: max(1, reps))
-        dongle.play(steps, label: "Rafale")
+        let n = max(1, frames)
+        if splitMode {
+            let steps = Array(repeating: (message: held(1), waitMs: 150), count: n)
+            dongle.play(steps, label: "Rafale")
+        } else {
+            dongle.play([(held(n), n * frameMs + 300)], label: "Rafale")
+        }
     }
 
-    /// Epson: 1st press asks "power off?", 2nd confirms.
+    /// Epson: 1st press asks "power off?", 2nd confirms. Two separate short presses.
     private func powerOff() {
-        dongle.play([(code, 1300), (code, 300)], label: "Extinction")
+        dongle.play([(held(2), 1500), (held(2), 2 * frameMs + 300)], label: "Extinction")
     }
 }

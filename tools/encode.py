@@ -70,6 +70,8 @@ assert wavzip([560, 560, 560, 560]) == [0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0x23, 0x23
 assert wavzip([608, 1648, 608, 512, 608, 512])[:4] == [0x26, 0x67, 0x26, 0x20]
 
 if __name__ == '__main__':
-    d, s, f = (int(x) for x in (sys.argv[1:4] if len(sys.argv) > 3 else (131, 85, 144)))
-    fr = frame(wavzip(nec_timings(d, s, f)))
+    args = [int(x) for x in sys.argv[1:]] or [131, 85, 144]
+    d, s, f = args[:3]
+    repeats = args[3] if len(args) > 3 else 1  # >1 = one held press, like the app's burst
+    fr = frame(wavzip(nec_timings(d, s, f) * repeats))
     print(len(fr), ' '.join('%02X' % b for b in fr))

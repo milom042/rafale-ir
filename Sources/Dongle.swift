@@ -2,7 +2,7 @@ import ExternalAccessory
 import Foundation
 
 /// Talks to the ElkSmart / Ocrustar dongle through Apple's accessory framework.
-/// iOS handles the low-level packets: we write each frame whole, in order.
+/// iOS handles the low-level packets: each message is written whole, in order.
 final class Dongle: NSObject, ObservableObject, StreamDelegate {
     static let protocolString = "com.OCRUSTAR.protocol"
 
@@ -10,13 +10,13 @@ final class Dongle: NSObject, ObservableObject, StreamDelegate {
     @Published private(set) var busy = false
     @Published var status = "Branche le dongle"
 
-    /// Called each time a fresh connection to the dongle opens.
+    /// Called once each time a fresh connection opens on its own (plug-in or app opened).
     var onConnect: (() -> Void)?
 
     private var session: EASession?
     private var pending: [UInt8] = []
-    private var job: DispatchWorkItem?
     private var generation = 0
+    private var pollTimer: Timer?
 
     override init() {
         super.init()
@@ -27,17 +27,21 @@ final class Dongle: NSObject, ObservableObject, StreamDelegate {
     }
 
     @objc private func accessoryConnected(_ note: Notification) {
-        DispatchQueue.main.async { self.open() }
+        DispatchQueue.main.async { self.open(autoFire: true) }
     }
 
     @objc private func accessoryDisconnected(_ note: Notification) {
         DispatchQueue.main.async {
+            guard let accessory = note.userInfo?[EAAccessoryKey] as? EAAccessory,
+                  accessory.protocolStrings.contains(Self.protocolString) else { return }
             self.close()
             self.status = "Dongle débranché"
         }
     }
 
-    func open() {
+    /// Opens the session if the dongle is plugged in. `autoFire` lets the plug-in
+    /// burst run; a button press that opens the session passes false.
+    func open(autoFire: Bool) {
         guard session == nil else { return }
         guard let accessory = EAAccessoryManager.shared().connectedAccessories
             .first(where: { $0.protocolStrings.contains(Self.protocolString) }) else {
@@ -51,24 +55,34 @@ final class Dongle: NSObject, ObservableObject, StreamDelegate {
         session = s
         for stream in [s.inputStream as Stream?, s.outputStream as Stream?].compactMap({ $0 }) {
             stream.delegate = self
-            stream.schedule(in: .main, forMode: .default)
+            // .common keeps events flowing while a finger is on the screen.
+            stream.schedule(in: .main, forMode: .common)
             stream.open()
         }
+        // Replies are not always announced by an event: drain them regularly.
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.drainInput() }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+
         connected = true
         status = "Dongle connecté"
-        // Give the accessory a moment before the first frame.
+        guard autoFire else { return }
+        let gen = generation
+        // Give the accessory a moment before the first message.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            guard let self, self.connected else { return }
+            guard let self, self.connected, self.generation == gen else { return }
             self.onConnect?()
         }
     }
 
     func close() {
         stop()
+        pollTimer?.invalidate()
+        pollTimer = nil
         if let s = session {
             for stream in [s.inputStream as Stream?, s.outputStream as Stream?].compactMap({ $0 }) {
                 stream.close()
-                stream.remove(from: .main, forMode: .default)
+                stream.remove(from: .main, forMode: .common)
                 stream.delegate = nil
             }
         }
@@ -79,12 +93,12 @@ final class Dongle: NSObject, ObservableObject, StreamDelegate {
 
     // MARK: - sending
 
-    /// Plays a list of (frame, wait after it in ms). Starting a new one cancels the old one.
-    func play(_ steps: [(frame: [UInt8], waitMs: Int)], label: String) {
-        if !connected { open() }
+    /// Sends a list of messages, waiting `waitMs` after each. A new call cancels the
+    /// previous one (and any pending plug-in burst).
+    func play(_ steps: [(message: [UInt8], waitMs: Int)], label: String) {
+        if !connected { open(autoFire: false) }
         guard connected else { return }
         stop()
-        generation += 1
         let gen = generation
         busy = true
         run(steps, index: 0, label: label, gen: gen)
@@ -95,15 +109,15 @@ final class Dongle: NSObject, ObservableObject, StreamDelegate {
         busy = false
     }
 
-    private func run(_ steps: [(frame: [UInt8], waitMs: Int)], index: Int, label: String, gen: Int) {
+    private func run(_ steps: [(message: [UInt8], waitMs: Int)], index: Int, label: String, gen: Int) {
         guard gen == generation, connected else { return }
         guard index < steps.count else {
             busy = false
             status = "Envoyé ✓"
             return
         }
-        status = steps.count > 1 ? "\(label) \(index + 1)/\(steps.count)" : label
-        write(steps[index].frame)
+        status = steps.count > 1 ? "\(label) \(index + 1)/\(steps.count)" : "\(label)…"
+        write(steps[index].message)
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(steps[index].waitMs)) { [weak self] in
             self?.run(steps, index: index + 1, label: label, gen: gen)
         }
@@ -118,29 +132,34 @@ final class Dongle: NSObject, ObservableObject, StreamDelegate {
         guard let out = session?.outputStream else { return }
         while !pending.isEmpty && out.hasSpaceAvailable {
             let n = pending.withUnsafeBufferPointer { out.write($0.baseAddress!, maxLength: $0.count) }
-            if n <= 0 { break }
+            if n < 0 {
+                close()
+                status = "Erreur d'envoi : rebranche le dongle"
+                return
+            }
+            if n == 0 { break }
             pending.removeFirst(n)
+        }
+    }
+
+    private func drainInput() {
+        guard let input = session?.inputStream else { return }
+        // Replies (FF FF FF FF = ok) are read and dropped so the channel never fills up.
+        var buf = [UInt8](repeating: 0, count: 512)
+        while input.hasBytesAvailable {
+            if input.read(&buf, maxLength: buf.count) <= 0 { break }
         }
     }
 
     // MARK: - StreamDelegate
 
     func stream(_ aStream: Stream, handle event: Stream.Event) {
-        switch event {
-        case .hasSpaceAvailable:
-            flush()
-        case .hasBytesAvailable:
-            // Replies (FF FF FF FF = ok) are read and dropped so the channel never fills up.
-            guard let input = aStream as? InputStream else { return }
-            var buf = [UInt8](repeating: 0, count: 256)
-            while input.hasBytesAvailable {
-                if input.read(&buf, maxLength: buf.count) <= 0 { break }
-            }
-        case .errorOccurred, .endEncountered:
+        // Stream.Event is a set: iOS can report several flags in one call.
+        if event.contains(.hasBytesAvailable) { drainInput() }
+        if event.contains(.hasSpaceAvailable) { flush() }
+        if event.contains(.errorOccurred) || event.contains(.endEncountered) {
             close()
             status = "Connexion perdue : rebranche le dongle"
-        default:
-            break
         }
     }
 }

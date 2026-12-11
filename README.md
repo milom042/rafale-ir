@@ -4,7 +4,9 @@ Mini appli iPhone pour le dongle infrarouge USB-C ElkSmart / Ocrustar
 (« 5th-Gen Smart IR Blaster »). Elle envoie le code Power du vidéoprojecteur
 Epson en rafale, dès que le dongle est branché.
 
-- Gros bouton **ALLUMER** : rafale de 15 envois (réglable de 1 à 60).
+- Gros bouton **ALLUMER** : le code part 10 fois d'affilée (1 à 20, réglable) dans un seul message,
+  comme un doigt gardé sur la télécommande. Le projecteur y voit un seul appui :
+  il ne peut pas s'allumer puis s'éteindre. Un « mode secours » envoie des appuis séparés.
 - **Éteindre** : 2 appuis à 1,3 s d'écart (Epson demande de confirmer).
 - **1 appui** : un seul envoi, pour tester.
 - **Allumer dès que le dongle est branché** (activé par défaut).
