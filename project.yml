@@ -1,0 +1,30 @@
+name: Rafale
+options:
+  bundleIdPrefix: fr.rafale
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  Rafale:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: Rafale IR
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedExternalAccessoryProtocols: [com.OCRUSTAR.protocol]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: fr.rafale.ir
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+schemes:
+  Rafale:
+    build:
+      targets:
+        Rafale: all
